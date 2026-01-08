@@ -1,0 +1,339 @@
+networks:
+  ml-platform:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  minio_data:
+  kafka_data:
+  pgadmin_data:
+  prefect_data:
+  spark_checkpoints:
+
+services:
+  # --------------------
+  # PostgreSQL
+  # --------------------
+  postgres:
+    image: postgres:15
+    container_name: postgres
+    restart: always
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_APP_DB}"
+      POSTGRES_MULTIPLE_DATABASES: "${POSTGRES_MLFLOW_DB},${POSTGRES_FEAST_DB},${POSTGRES_PREFECT_DB}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-multiple-dbs.sh:/docker-entrypoint-initdb.d/init-multiple-dbs.sh
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_APP_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    ports:
+      - "5433:5432"
+    networks: [ml-platform]
+
+
+  # --------------------
+  # MinIO (S3-compatible)
+  # --------------------
+  minio:
+    image: minio/minio
+    container_name: minio
+    restart: always
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD}"
+      MINIO_STORAGE_USE_HTTPS: "false"
+    command: server /data \
+      --console-address ":9001" \
+      --address ":9000"
+    volumes:
+      - minio_data:/data
+    networks: [ml-platform]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+
+# -------------------------------
+# CONFIGURATION: CREATE BUCKETS ON MINIO STARTUP
+# -------------------------------
+  minio-setup:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks: [ml-platform]
+    volumes:
+      - ./scripts/create-bucket.sh:/create-bucket.sh
+    entrypoint: /bin/sh
+    command: -c "chmod +x /create-bucket.sh && /create-bucket.sh"
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
+      - MLFLOW_BUCKET_NAME=${MLFLOW_BUCKET_NAME}
+      - FEAST_OFFLINE_BUCKET=${FEAST_OFFLINE_BUCKET}
+      - FEAST_REGISTRY_BUCKET=${FEAST_REGISTRY_BUCKET}
+      - SP500COMPANIES=${SP500COMPANIES}
+      - STREAMINGDATA_BUCKET=${STREAMINGDATA_BUCKET}
+      - MINIO_INTERNAL_PORT=9000
+
+
+  # --------------------
+  # Redis (Online Store)
+  # --------------------
+  redis:
+    image: redis:7
+    container_name: redis
+    restart: always
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks: [ml-platform]
+
+
+  # --------------------
+  # Zookeeper
+  # --------------------
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.10
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ALLOW_ANONYMOUS_LOGIN: "yes"
+    networks: [ml-platform]
+
+  # --------------------
+  # Kafka
+  # --------------------
+  kafka:
+    image: confluentinc/cp-kafka:7.4.10
+    container_name: kafka
+    depends_on: [zookeeper]
+    environment:
+      KAFKA_CFG_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-broker-1:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: localhost
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+      ALLOW_PLAINTEXT_LISTENER: "yes"
+    ports:
+      - "9092:9092"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "kafka-broker-api-versions.sh --bootstrap-server kafka:9092"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks: [ml-platform]
+    volumes:
+      - kafka_data:/bitnami/kafka
+
+
+  # --------------------
+  # Kafka Topic Initialization
+  # --------------------
+  kafka-init:
+    image: confluentinc/cp-kafka:7.4.10
+    container_name: kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks: [ml-platform]
+    entrypoint: bash
+    command: >
+      -c "
+      kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
+      --topic raw_events --partitions 3 --replication-factor 1 &&
+      kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
+      --topic features_raw --partitions 3 --replication-factor 1
+      "
+
+
+  # --------------------
+  # Spark Master
+  # --------------------
+  spark-master:
+    image: apache/spark:3.5.7-scala2.12-java17-python3-r-ubuntu
+    container_name: spark-master
+    environment:
+      SPARK_MODE: master
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks: [ml-platform]
+    volumes:
+      - spark_checkpoints:/opt/bitnami/spark/checkpoints
+
+  # --------------------
+  # Spark Worker
+  # --------------------
+  spark-worker:
+    image: apache/spark:3.5.7-scala2.12-java17-python3-r-ubuntu
+    container_name: spark-worker
+    ports:
+      - "8081:8081"
+    depends_on: [spark-master]
+    environment:
+      SPARK_MODE: worker
+      SPARK_MASTER_URL: spark://spark-master:7077
+    networks: [ml-platform]
+    volumes:
+      - spark_checkpoints:/opt/bitnami/spark/checkpoints
+
+
+  # --------------------
+  # MLflow
+  # --------------------
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.9.2
+    container_name: mlflow
+    restart: always
+    # build: ./mlflow
+    ports:
+      - "5001:5000" # Host 5001 -> Container 5000
+    command: > 
+      mlflow server
+      --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_MLFLOW_DB}
+      --host 0.0.0.0
+      --serve-artifacts
+      --artifacts-destination s3://${MLFLOW_BUCKET_NAME}/
+      --default-artifact-root s3://${MLFLOW_BUCKET_NAME}/
+      --port 5000
+    environment:
+      - AWS_ACCESS_KEY_ID=${MINIO_ROOT_USER}
+      - AWS_SECRET_ACCESS_KEY=${MINIO_ROOT_PASSWORD}
+      - MLFLOW_S3_ENDPOINT_URL=${MLFLOW_S3_ENDPOINT_URL}
+      - MLFLOW_TRACKING_URI=${MLFLOW_TRACKING_URI}
+      - MLFLOW_BACKEND_STORE_URI=${MLFLOW_BACKEND_STORE_URI}
+      - MLFLOW_ARTIFACT_URI=${MLFLOW_ARTIFACT_URI}
+      - MLFLOW_S3_IGNORE_TLS=true
+    depends_on: 
+      postgres:
+        condition: service_healthy 
+      minio-setup:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/2.0/preview/mlflow/experiments/list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks: [ml-platform]
+
+  # --------------------
+  # Prefect Server
+  # --------------------
+  prefect:
+    image: prefecthq/prefect:3-python3.11
+    container_name: prefect
+    command: prefect server start
+    ports:
+      - "4200:4200"
+    volumes:
+      - prefect_data:/root/.prefect
+    environment:
+      PREFECT_API_URL: http://prefect:4200/api
+      PREFECT_API_DATABASE_CONNECTION_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_PREFECT_DB}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [ml-platform]
+
+  # --------------------
+  # Feast
+  # --------------------
+  # feast:
+  #   build: ./feature_store
+  #   container_name: feast
+  #   # depends_on: [postgres, redis, minio]
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_started
+  #     minio-setup:
+  #       condition: service_completed_successfully
+  #   networks: [ml-platform]
+
+  # --------------------
+  # Evidently
+  # --------------------
+  # find the correct image and uncomment to use
+  # evidently:
+  #   image: evidentlyai/evidently:latest
+  #   container_name: evidently
+  #   ports:
+  #     - "8001:8000"
+  #   networks: [ml-platform]
+
+  # --------------------
+  # Model Serving
+  # --------------------
+  # model-server:
+  #   build: ./model_serving
+  #   container_name: model-server
+  #   ports:
+  #     - "8000:8000"
+  #   depends_on:
+  #     redis:
+  #         condition: service_healthy
+  #     feast:
+  #         condition: service_healthy
+  #     mlflow:
+  #         condition: service_healthy
+  #   networks: [ml-platform]
+
+  # --------------------
+  # Frontend
+  # --------------------
+  # frontend:
+  #   build: ./frontend
+  #   container_name: frontend
+  #   ports:
+  #     - "3000:3000"
+  #   depends_on: [model-server]
+  #   networks: [ml-platform]
+
+
+# --- INFRASTRUCTURE: PGADMIN ---
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: pgadmin
+    restart: always
+    environment:
+      PGADMIN_DEFAULT_EMAIL: "${PGADMIN_EMAIL}"
+      PGADMIN_DEFAULT_PASSWORD: "${PGADMIN_PASSWORD}"
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: 'False'
+    ports:
+      - "5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    networks: [ml-platform]
+    depends_on:
+      - postgres
