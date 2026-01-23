@@ -4,30 +4,54 @@ networks:
 
 volumes:
   postgres_data:
-  minio_data:
-  kafka_data:
   pgadmin_data:
+  zookeeper-data:
+  zookeeper-logs:
+  kafka-1-data:
+  kafka-2-data:
+  kafka-3-data:
+  seaweedfs-master-data:
+  seaweedfs-volume-data:
+  seaweedfs-filer-data:
+  redis_data:
+  grafana_data:
   prefect_data:
   spark_checkpoints:
+
 
 services:
   # --------------------
   # PostgreSQL
   # --------------------
   postgres:
-    image: postgres:15
+    image: postgres:15-alpine
     container_name: postgres
-    restart: always
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: "${POSTGRES_USER}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
-      POSTGRES_DB: "${POSTGRES_APP_DB}"
-      POSTGRES_MULTIPLE_DATABASES: "${POSTGRES_MLFLOW_DB},${POSTGRES_FEAST_DB},${POSTGRES_PREFECT_DB}"
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
+      POSTGRES_DB: postgres
+
+      APP_DB: ${POSTGRES_APP_DB}
+      APP_USER: ${POSTGRES_APP_USER}
+      APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
+
+      MLFLOW_DB: ${POSTGRES_MLFLOW_DB}
+      MLFLOW_USER: ${POSTGRES_MLFLOW_USER}
+      MLFLOW_PASSWORD: ${POSTGRES_MLFLOW_PASSWORD}
+
+      FEAST_DB: ${POSTGRES_FEAST_DB}
+      FEAST_USER: ${POSTGRES_FEAST_USER}
+      FEAST_PASSWORD: ${POSTGRES_FEAST_PASSWORD}
+
+      PREFECT_DB: ${POSTGRES_PREFECT_DB}
+      PREFECT_USER: ${POSTGRES_PREFECT_USER}
+      PREFECT_PASSWORD: ${POSTGRES_PREFECT_PASSWORD}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./scripts/init-multiple-dbs.sh:/docker-entrypoint-initdb.d/init-multiple-dbs.sh
+      - ./scripts/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_APP_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -36,72 +60,25 @@ services:
     networks: [ml-platform]
 
 
-  # --------------------
-  # MinIO (S3-compatible)
-  # --------------------
-  minio:
-    image: minio/minio
-    container_name: minio
-    restart: always
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+# --- INFRASTRUCTURE: PGADMIN ---
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: pgadmin
+    restart: unless-stopped
     environment:
-      MINIO_ROOT_USER: "${MINIO_ROOT_USER}"
-      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD}"
-      MINIO_STORAGE_USE_HTTPS: "false"
-    command: server /data \
-      --console-address ":9001" \
-      --address ":9000"
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: 'False'
+    ports:
+      - "5050:80"
     volumes:
-      - minio_data:/data
+      - pgadmin_data:/var/lib/pgadmin
     networks: [ml-platform]
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 30s
-      timeout: 20s
-      retries: 3
-
-
-# -------------------------------
-# CONFIGURATION: CREATE BUCKETS ON MINIO STARTUP
-# -------------------------------
-  minio-setup:
-    image: minio/mc:latest
     depends_on:
-      minio:
-        condition: service_healthy
-    networks: [ml-platform]
-    volumes:
-      - ./scripts/create-bucket.sh:/create-bucket.sh
-    entrypoint: /bin/sh
-    command: -c "chmod +x /create-bucket.sh && /create-bucket.sh"
-    environment:
-      - MINIO_ROOT_USER=${MINIO_ROOT_USER}
-      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
-      - MLFLOW_BUCKET_NAME=${MLFLOW_BUCKET_NAME}
-      - FEAST_OFFLINE_BUCKET=${FEAST_OFFLINE_BUCKET}
-      - FEAST_REGISTRY_BUCKET=${FEAST_REGISTRY_BUCKET}
-      - SP500COMPANIES=${SP500COMPANIES}
-      - STREAMINGDATA_BUCKET=${STREAMINGDATA_BUCKET}
-      - MINIO_INTERNAL_PORT=9000
+      postgres:
+        condition: service_started
 
-
-  # --------------------
-  # Redis (Online Store)
-  # --------------------
-  redis:
-    image: redis:7
-    container_name: redis
-    restart: always
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-    networks: [ml-platform]
 
 
   # --------------------
@@ -109,146 +86,487 @@ services:
   # --------------------
   zookeeper:
     image: confluentinc/cp-zookeeper:7.4.10
+    hostname: zookeeper
     container_name: zookeeper
+    restart: unless-stopped
     ports:
       - "2181:2181"
     environment:
       ALLOW_ANONYMOUS_LOGIN: "yes"
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    volumes:
+      - zookeeper-data:/var/lib/zookeeper/data
+      - zookeeper-logs:/var/lib/zookeeper/log
     networks: [ml-platform]
+
 
   # --------------------
   # Kafka
   # --------------------
-  kafka:
+  kafka-broker-1:
     image: confluentinc/cp-kafka:7.4.10
-    container_name: kafka
-    depends_on: [zookeeper]
+    hostname: kafka-broker-1
+    container_name: kafka-broker-1
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+      - "9101:9101"
     environment:
-      KAFKA_CFG_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_ZOOKEEPER_SESSION_TIMEOUT_MS: 18000
+      KAFKA_ZOOKEEPER_CONNECTION_TIMEOUT_MS: 18000
+
+      # Mapping: Internal (PLAINTEXT) vs External (PLAINTEXT_HOST)
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-broker-1:29092,PLAINTEXT_HOST://localhost:9092
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      # Reliability Settings (The "Heat Shield")
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+      # Performance & ML specific
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: ${TOPIC_PARTITIONS}
+      KAFKA_DEFAULT_REPLICATION_FACTOR: ${TOPIC_REPLICATION_FACTOR}
       KAFKA_JMX_PORT: 9101
-      KAFKA_JMX_HOSTNAME: localhost
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      KAFKA_NUM_PARTITIONS: 3
-      KAFKA_DEFAULT_REPLICATION_FACTOR: 3
-      ALLOW_PLAINTEXT_LISTENER: "yes"
-    ports:
-      - "9092:9092"
-    healthcheck:
-      test: ["CMD", "bash", "-c", "kafka-broker-api-versions.sh --bootstrap-server kafka:9092"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-    networks: [ml-platform]
+      KAFKA_JMX_HOSTNAME: kafka-broker-1
     volumes:
-      - kafka_data:/bitnami/kafka
+      - kafka-1-data:/var/lib/kafka/data
+    networks: [ml-platform]
+    depends_on:
+      - zookeeper
+    healthcheck:
+      test:
+        ["CMD", "kafka-topics", "--bootstrap-server", "kafka-broker-1:29092", "--list"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  kafka-broker-2:
+    image: confluentinc/cp-kafka:7.4.10
+    hostname: kafka-broker-2
+    container_name: kafka-broker-2
+    restart: unless-stopped
+    ports:
+      - "9093:9093"
+      - "9102:9102"
+    environment:
+      KAFKA_BROKER_ID: 2
+      KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_ZOOKEEPER_SESSION_TIMEOUT_MS: 18000
+      KAFKA_ZOOKEEPER_CONNECTION_TIMEOUT_MS: 18000
+
+      # Mapping: Internal (PLAINTEXT) vs External (PLAINTEXT_HOST)
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-broker-2:29093,PLAINTEXT_HOST://localhost:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29093,PLAINTEXT_HOST://0.0.0.0:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      # Reliability Settings (The "Heat Shield")
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+      # Performance & ML specific
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: ${TOPIC_PARTITIONS}
+      KAFKA_DEFAULT_REPLICATION_FACTOR: ${TOPIC_REPLICATION_FACTOR}
+      KAFKA_JMX_PORT: 9102
+      KAFKA_JMX_HOSTNAME: kafka-broker-2
+    volumes:
+      - kafka-2-data:/var/lib/kafka/data
+    networks: [ml-platform]
+    depends_on:
+      - zookeeper
+    healthcheck:
+      test:
+        ["CMD", "kafka-topics", "--bootstrap-server", "kafka-broker-2:29093", "--list"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+
+  kafka-broker-3:
+    image: confluentinc/cp-kafka:7.4.10
+    hostname: kafka-broker-3
+    container_name: kafka-broker-3
+    restart: unless-stopped
+    ports:
+      - "9094:9094" # External access
+      - "9103:9103" # JMX
+    environment:
+      KAFKA_BROKER_ID: 3
+      KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_ZOOKEEPER_SESSION_TIMEOUT_MS: 18000
+      KAFKA_ZOOKEEPER_CONNECTION_TIMEOUT_MS: 18000
+
+      # Mapping: Internal (PLAINTEXT) vs External (PLAINTEXT_HOST)
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-broker-3:29094,PLAINTEXT_HOST://localhost:9094
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29094,PLAINTEXT_HOST://0.0.0.0:9094
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      # Reliability Settings (The "Heat Shield")
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+      # Performance & ML specific
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false" # Set to false to force using your init script
+      KAFKA_NUM_PARTITIONS: ${TOPIC_PARTITIONS}
+      KAFKA_DEFAULT_REPLICATION_FACTOR: ${TOPIC_REPLICATION_FACTOR}
+      KAFKA_JMX_PORT: 9103
+      KAFKA_JMX_HOSTNAME: kafka-broker-3  # Change to hostname for internal metrics scraping
+    volumes:
+      - kafka-3-data:/var/lib/kafka/data
+    networks: [ml-platform]
+    depends_on:
+      - zookeeper
+    healthcheck:
+      test:
+        ["CMD", "kafka-topics", "--bootstrap-server", "kafka-broker-3:29094", "--list"]
+      interval: 10s 
+      timeout: 5s
+      retries: 5
+
 
 
   # --------------------
   # Kafka Topic Initialization
   # --------------------
   kafka-init:
-    image: confluentinc/cp-kafka:7.4.10
+    image: confluentinc/cp-kafka:${KAFKA_VERSION}
     container_name: kafka-init
+    restart: "no"
+    volumes:
+      - ./scripts/kafka/init-kafka.sh:/init-kafka.sh
+    command: chmod +x scripts/init-kafka.sh
+    networks: [ml-platform]
     depends_on:
-      kafka:
+      kafka-broker-1:
+        condition: service_healthy
+      kafka-broker-2:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/init-kafka.sh"]
+    env_file: .env
+
+
+  # -------------------------
+  # seaweedfs (S3-compatible)
+  # -------------------------
+  master:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-master
+    command: >
+      master
+      -ip=master
+      -mdir=/data
+      -defaultReplication=000
+    volumes:
+      - seaweedfs-master-data:/data
+      # - ./data/master:/data
+    ports:
+      - "9333:9333"
+    networks: [ml-platform]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9333/cluster/status"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  volume:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-volume
+    depends_on:
+      - master
+    command: >
+      volume
+      -mserver=master:9333
+      -dir=/data
+      -max=50
+    volumes:
+      - seaweedfs-volume-data:/data
+      # - ./data/volume:/data
+    ports:
+      - "8080:8080"
+    networks: [ml-platform]
+    restart: unless-stopped
+
+  filer:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-filer
+    depends_on:
+      master:
+        condition: service_healthy
+    command: >
+      filer
+      -master=master:9333
+    volumes:
+      - seaweedfs-filer-data:/data
+      # - ./data/filer:/data
+    ports:
+      - "8888:8888"
+    networks: [ml-platform]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8888/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  seaweedfs-s3:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-s3
+    depends_on:
+      filer:
+        condition: service_healthy
+    command: >
+      s3
+      -filer=filer:8888
+      -port=8333
+    ports:
+      - "8333:8333"
+    networks: [ml-platform]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8333/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  seaweedfs-bucket-init:
+    image: python:3.11-slim
+    restart: "no"
+    depends_on:
+      seaweedfs-s3:
         condition: service_healthy
     networks: [ml-platform]
-    entrypoint: bash
+    volumes:
+      - ./scripts/seaweedfs/create_buckets.py:/create_buckets.py
+    entrypoint: /bin/sh
     command: >
       -c "
-      kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
-      --topic raw_events --partitions 3 --replication-factor 1 &&
-      kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
-      --topic features_raw --partitions 3 --replication-factor 1
+      set -x &&      
+      pip install --no-cache-dir boto3 python-dotenv &&
+      python -u /create_buckets.py
+      echo 'bucket init finished'
       "
-
-
-  # --------------------
-  # Spark Master
-  # --------------------
-  spark-master:
-    image: apache/spark:3.5.7-scala2.12-java17-python3-r-ubuntu
-    container_name: spark-master
     environment:
-      SPARK_MODE: master
-    ports:
-      - "7077:7077"
-      - "8080:8080"
-    depends_on:
-      kafka:
-        condition: service_healthy
-    networks: [ml-platform]
-    volumes:
-      - spark_checkpoints:/opt/bitnami/spark/checkpoints
-
-  # --------------------
-  # Spark Worker
-  # --------------------
-  spark-worker:
-    image: apache/spark:3.5.7-scala2.12-java17-python3-r-ubuntu
-    container_name: spark-worker
-    ports:
-      - "8081:8081"
-    depends_on: [spark-master]
-    environment:
-      SPARK_MODE: worker
-      SPARK_MASTER_URL: spark://spark-master:7077
-    networks: [ml-platform]
-    volumes:
-      - spark_checkpoints:/opt/bitnami/spark/checkpoints
+      SEAWEED_S3_ENDPOINT: http://seaweedfs-s3:8333
+      SEAWEED_S3_BUCKETS: >
+        ${MLFLOW_BUCKET_NAME},
+        ${FEAST_OFFLINE_BUCKET},
+        ${FEAST_REGISTRY_BUCKET},
+        ${SP500COMPANIES},
+        ${STREAMINGDATA_BUCKET}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
 
 
   # --------------------
   # MLflow
   # --------------------
   mlflow:
-    image: ghcr.io/mlflow/mlflow:v2.9.2
+    image: ghcr.io/mlflow/mlflow:latest
     container_name: mlflow
-    restart: always
-    # build: ./mlflow
+    restart: unless-stopped
     ports:
       - "5001:5000" # Host 5001 -> Container 5000
     command: > 
       mlflow server
-      --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_MLFLOW_DB}
+      --backend-store-uri postgresql://${POSTGRES_MLFLOW_USER}:${POSTGRES_MLFLOW_PASSWORD}@postgres:$5432/${POSTGRES_MLFLOW_DB}
       --host 0.0.0.0
       --serve-artifacts
-      --artifacts-destination s3://${MLFLOW_BUCKET_NAME}/
-      --default-artifact-root s3://${MLFLOW_BUCKET_NAME}/
+      --artifacts-destination s3://${MLFLOW_BUCKET_NAME}/artifacts
+      --default-artifact-root s3://${MLFLOW_BUCKET_NAME}/artifacts
       --port 5000
     environment:
-      - AWS_ACCESS_KEY_ID=${MINIO_ROOT_USER}
-      - AWS_SECRET_ACCESS_KEY=${MINIO_ROOT_PASSWORD}
-      - MLFLOW_S3_ENDPOINT_URL=${MLFLOW_S3_ENDPOINT_URL}
-      - MLFLOW_TRACKING_URI=${MLFLOW_TRACKING_URI}
-      - MLFLOW_BACKEND_STORE_URI=${MLFLOW_BACKEND_STORE_URI}
-      - MLFLOW_ARTIFACT_URI=${MLFLOW_ARTIFACT_URI}
-      - MLFLOW_S3_IGNORE_TLS=true
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      MLFLOW_S3_ENDPOINT_URL: http://seaweedfs-s3:8333
+      MLFLOW_S3_IGNORE_TLS: "true"
     depends_on: 
       postgres:
         condition: service_healthy 
-      minio-setup:
+      seaweedfs-bucket-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/api/2.0/preview/mlflow/experiments/list"]
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/2.0/mlflow/experiments/list"]
       interval: 30s
       timeout: 10s
       retries: 5
     networks: [ml-platform]
 
+
+  # --------------------
+  # Redis (Online Store)
+  # --------------------
+  redis:
+    image: redis:7.2-alpine
+    container_name: redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: >
+      redis-server
+      --appendonly yes  
+      --appendfsync everysec
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    networks: [ml-platform]
+
+
+
+  # --------------------
+  # Spark Master
+  # --------------------
+  spark-image:
+    build:
+      context: ./streaming
+    image: spark-custom:3.5.7
+    command: ["bash", "-c", "exit 0"]
+
+  spark-master:
+    image: spark-custom:3.5.7
+    container_name: spark-master
+    hostname: spark-master
+    restart: unless-stopped
+    command: >
+      /opt/spark/bin/spark-class
+      -javaagent:/opt/spark/jmx/jmx_prometheus_javaagent-0.20.0.jar=8090:/opt/spark/conf/jmx-spark.yaml
+      org.apache.spark.deploy.master.Master
+    ports:
+      - "7077:7077"   # Spark master
+      - "18080:8080"   # Spark UI
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+      SPARK_MODE: master
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [ml-platform]
+    depends_on:
+      kafka-broker-1:
+        condition: service_healthy
+      kafka-broker-3:
+        condition: service_healthy
+
+
+  # --------------------
+  # Spark Worker
+  # --------------------
+  spark-worker:
+    image: spark-custom:3.5.7
+    # container_name: spark-worker
+    restart: unless-stopped
+    command: >
+      /opt/spark/bin/spark-class
+      -javaagent:/opt/spark/jmx/jmx_prometheus_javaagent-0.20.0.jar=8091:/opt/spark/conf/jmx-spark.yaml
+      org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      SPARK_MODE: worker
+      SPARK_WORKER_CORES: 2
+      SPARK_WORKER_MEMORY: 2G
+      SPARK_NO_DAEMONIZE: "true"
+    networks: [ml-platform]
+
+
+  spark-submit:
+    image: spark-custom:3.5.7
+    container_name: spark-submit
+    depends_on:
+      spark-master:
+        condition: service_started
+    networks: [ml-platform]
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_REGION: us-east-1
+    entrypoint: ["/opt/spark/bin/spark-submit"]
+    command:
+      - --master
+      - spark://spark-master:7077
+      - --deploy-mode
+      - client
+      - --name
+      - polygonai-streaming-job
+      - --conf
+      - spark.sql.streaming.checkpointLocation=s3a://polygonai-streamingdata/checkpoints/
+      - local:///opt/spark/jobs/streaming_job.py
+
+
+# -----------------------
+# Prometheus and Grafana
+# -----------------------
+  prometheus:
+    image: prom/prometheus:latest
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+    networks: [ml-platform]
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin123
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning
+    networks: [ml-platform]
+    depends_on:
+      prometheus:
+        condition: service_started
+
+  alertmanager:
+    image: prom/alertmanager
+    container_name: alertmanager
+    ports:
+      - "9095:9093"
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+    networks: [ml-platform]
+    restart: unless-stopped
+
+
   # --------------------
   # Prefect Server
   # --------------------
-  prefect:
+  prefect-server:
     image: prefecthq/prefect:3-python3.11
     container_name: prefect
     command: prefect server start
@@ -257,39 +575,39 @@ services:
     volumes:
       - prefect_data:/root/.prefect
     environment:
-      PREFECT_API_URL: http://prefect:4200/api
-      PREFECT_API_DATABASE_CONNECTION_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_PREFECT_DB}
+      PREFECT_API_URL: http://prefect-server:4200/api
+      PREFECT_SERVER_DATABASE_CONNECTION_URL: postgresql+asyncpg://${POSTGRES_PREFECT_USER}:${POSTGRES_PREFECT_PASSWORD}@postgres:5432/${POSTGRES_PREFECT_DB}
     depends_on:
       postgres:
         condition: service_healthy
     networks: [ml-platform]
 
-  # --------------------
-  # Feast
-  # --------------------
-  # feast:
-  #   build: ./feature_store
-  #   container_name: feast
-  #   # depends_on: [postgres, redis, minio]
-  #   depends_on:
-  #     postgres:
-  #       condition: service_healthy
-  #     redis:
-  #       condition: service_started
-  #     minio-setup:
-  #       condition: service_completed_successfully
-  #   networks: [ml-platform]
 
-  # --------------------
-  # Evidently
-  # --------------------
-  # find the correct image and uncomment to use
-  # evidently:
-  #   image: evidentlyai/evidently:latest
-  #   container_name: evidently
-  #   ports:
-  #     - "8001:8000"
-  #   networks: [ml-platform]
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.4.10
+    ports:
+      - "8085:8081"
+    environment:
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka-broker-1:29092
+    networks: [ml-platform]
+
+
+  vault:
+    image: hashicorp/vault:latest
+    cap_add: [IPC_LOCK]
+    ports:
+      - "8200:8200"
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: root
+    networks: [ml-platform]
+
+
+  loki:
+    image: grafana/loki:latest
+
+  promtail:
+    image: grafana/promtail:latest
+
 
   # --------------------
   # Model Serving
@@ -308,32 +626,14 @@ services:
   #         condition: service_healthy
   #   networks: [ml-platform]
 
-  # --------------------
-  # Frontend
-  # --------------------
-  # frontend:
-  #   build: ./frontend
-  #   container_name: frontend
-  #   ports:
-  #     - "3000:3000"
-  #   depends_on: [model-server]
-  #   networks: [ml-platform]
 
 
-# --- INFRASTRUCTURE: PGADMIN ---
-  pgadmin:
-    image: dpage/pgadmin4:latest
-    container_name: pgadmin
-    restart: always
-    environment:
-      PGADMIN_DEFAULT_EMAIL: "${PGADMIN_EMAIL}"
-      PGADMIN_DEFAULT_PASSWORD: "${PGADMIN_PASSWORD}"
-      PGADMIN_CONFIG_SERVER_MODE: 'False'
-      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: 'False'
-    ports:
-      - "5050:80"
-    volumes:
-      - pgadmin_data:/var/lib/pgadmin
-    networks: [ml-platform]
-    depends_on:
-      - postgres
+
+
+
+
+
+
+
+
+
