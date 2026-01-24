@@ -1,0 +1,42 @@
+=============== Jan 21, 2026 (UTC) ===============
+00:03:21.310464 log@legend F·NumFile S·FileSize N·Entry C·BadEntry B·BadBlock Ke·KeyError D·DroppedEntry L·Level Q·SeqNum T·TimeElapsed
+00:03:21.311926 db@open opening
+00:03:21.312684 version@stat F·[] S·0B[] Sc·[]
+00:03:21.313382 db@janitor F·2 G·0
+00:03:21.313452 db@open done T·1.497375ms
+01:55:51.833548 db@close closing
+01:55:51.834169 db@close done T·620.792µs
+=============== Jan 21, 2026 (UTC) ===============
+02:11:13.988411 log@legend F·NumFile S·FileSize N·Entry C·BadEntry B·BadBlock Ke·KeyError D·DroppedEntry L·Level Q·SeqNum T·TimeElapsed
+02:11:13.989639 version@stat F·[] S·0B[] Sc·[]
+02:11:13.989789 db@open opening
+02:11:13.990055 journal@recovery F·1
+02:11:13.991677 journal@recovery recovering @1
+02:11:13.998970 memdb@flush created L0@2 N·2 S·331B "\v\x89\x9d..kek,v2":"\x18/\x15..]s3,v1"
+02:11:13.999525 version@stat F·[1] S·331B[331B] Sc·[0.25]
+02:11:14.001992 db@janitor F·3 G·0
+02:11:14.002077 db@open done T·12.22975ms
+02:14:13.772824 db@close closing
+02:14:13.773068 db@close done T·243µs
+=============== Jan 21, 2026 (UTC) ===============
+02:14:40.784279 log@legend F·NumFile S·FileSize N·Entry C·BadEntry B·BadBlock Ke·KeyError D·DroppedEntry L·Level Q·SeqNum T·TimeElapsed
+02:14:40.785241 version@stat F·[1] S·331B[331B] Sc·[0.25]
+02:14:40.785311 db@open opening
+02:14:40.785648 journal@recovery F·1
+02:14:40.785842 journal@recovery recovering @3
+02:14:40.786610 version@stat F·[1] S·331B[331B] Sc·[0.25]
+02:14:40.790962 db@janitor F·3 G·0
+02:14:40.791080 db@open done T·5.741625ms
+03:13:09.795456 db@close closing
+03:13:09.795884 db@close done T·416.834µs
+=============== Jan 21, 2026 (UTC) ===============
+03:21:56.601430 log@legend F·NumFile S·FileSize N·Entry C·BadEntry B·BadBlock Ke·KeyError D·DroppedEntry L·Level Q·SeqNum T·TimeElapsed
+03:21:56.602009 version@stat F·[1] S·331B[331B] Sc·[0.25]
+03:21:56.602056 db@open opening
+03:21:56.602275 journal@recovery F·1
+03:21:56.602773 journal@recovery recovering @5
+03:21:56.607547 version@stat F·[1] S·331B[331B] Sc·[0.25]
+03:21:56.610575 db@janitor F·3 G·0
+03:21:56.610628 db@open done T·8.524042ms
+16:13:41.178794 db@close closing
+16:13:41.179508 db@close done T·712.416µs

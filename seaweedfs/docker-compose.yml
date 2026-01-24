@@ -1,0 +1,140 @@
+networks:
+  ml-platform:
+    driver: bridge
+
+volumes:
+  seaweedfs-master-data:
+  seaweedfs-volume-data:
+  seaweedfs-filer-data:
+
+
+
+services:
+  master:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-master
+    command: >
+      master
+      -ip=master
+      -mdir=/data
+      -defaultReplication=000
+    volumes:
+      - seaweedfs-master-data:/data
+      # - ./data/master:/data
+    ports:
+      - "9333:9333"
+    networks: [ml-platform]
+    restart: unless-stopped
+
+  volume:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-volume
+    depends_on:
+      - master
+    command: >
+      volume
+      -mserver=master:9333
+      -dir=/data
+      -max=50
+    volumes:
+      - seaweedfs-volume-data:/data
+      # - ./data/volume:/data
+    ports:
+      - "8080:8080"
+    networks: [ml-platform]
+    restart: unless-stopped
+
+  filer:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-filer
+    depends_on:
+      master:
+        condition: service_started
+      volume:
+        condition: service_started
+    command: >
+      filer
+      -master=master:9333
+    volumes:
+      - seaweedfs-filer-data:/data
+      # - ./data/filer:/data
+    ports:
+      - "8888:8888"
+    networks: [ml-platform]
+    restart: unless-stopped
+
+  seaweedfs-s3:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-s3
+    depends_on:
+      filer:
+        condition: service_started
+    command: >
+      s3
+      -filer=filer:8888
+      -port=8333
+    ports:
+      - "8333:8333"
+    networks: [ml-platform]
+    restart: unless-stopped
+
+  seaweedfs-bucket-init:
+    image: python:3.11-slim
+    restart: "no"
+    depends_on:
+      seaweedfs-s3:
+        condition: service_started
+    networks: [ml-platform]
+    volumes:
+      - ./scripts/create_buckets.py:/create_buckets.py
+    entrypoint: /bin/sh
+    command: >
+      -c "
+      set -x &&      
+      pip install --no-cache-dir boto3 python-dotenv &&
+      python -u /create_buckets.py
+      echo 'bucket init finished'
+      "
+    environment:
+      SEAWEED_S3_ENDPOINT: http://seaweedfs-s3:8333
+      SEAWEED_S3_BUCKETS: >
+        ${MLFLOW_BUCKET_NAME},
+        ${FEAST_OFFLINE_BUCKET},
+        ${FEAST_REGISTRY_BUCKET},
+        ${SP500COMPANIES},
+        ${STREAMINGDATA_BUCKET}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+  
+
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:latest
+    depends_on:
+      seaweedfs-bucket-init:
+        condition: service_completed_successfully
+    networks: [ml-platform]
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://seaweedfs-s3:8333
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      MLFLOW_ARTIFACT_ROOT: s3://${MLFLOW_BUCKET_NAME}/artifacts
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

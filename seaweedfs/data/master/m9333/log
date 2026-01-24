@@ -1,0 +1,8 @@
+      48
+	raft:join"9{"name":"master:9333","connectionString":"master:19333"}
+      33
+MaxVolumeId""{"maxVolumeId":0,"topologyId":""}
+      57
+MaxVolumeId"F{"maxVolumeId":0,"topologyId":"25338d3e-02c5-4698-8550-aab256b433fc"}
+       c
+raft:nop

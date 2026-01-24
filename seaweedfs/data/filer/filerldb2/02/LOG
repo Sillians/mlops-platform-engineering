@@ -1,0 +1,41 @@
+=============== Jan 21, 2026 (UTC) ===============
+00:03:21.294497 log@legend F·NumFile S·FileSize N·Entry C·BadEntry B·BadBlock Ke·KeyError D·DroppedEntry L·Level Q·SeqNum T·TimeElapsed
+00:03:21.295851 db@open opening
+00:03:21.296305 version@stat F·[] S·0B[] Sc·[]
+00:03:21.296701 db@janitor F·2 G·0
+00:03:21.296745 db@open done T·866.791µs
+01:55:51.818487 db@close closing
+01:55:51.822717 db@close done T·4.226833ms
+=============== Jan 21, 2026 (UTC) ===============
+02:11:13.884781 log@legend F·NumFile S·FileSize N·Entry C·BadEntry B·BadBlock Ke·KeyError D·DroppedEntry L·Level Q·SeqNum T·TimeElapsed
+02:11:13.886015 version@stat F·[] S·0B[] Sc·[]
+02:11:13.886085 db@open opening
+02:11:13.886395 journal@recovery F·1
+02:11:13.888063 journal@recovery recovering @1
+02:11:13.915971 version@stat F·[] S·0B[] Sc·[]
+02:11:13.919592 db@janitor F·2 G·0
+02:11:13.919648 db@open done T·33.495833ms
+02:14:13.771741 db@close closing
+02:14:13.772042 db@close done T·283.583µs
+=============== Jan 21, 2026 (UTC) ===============
+02:14:40.731541 log@legend F·NumFile S·FileSize N·Entry C·BadEntry B·BadBlock Ke·KeyError D·DroppedEntry L·Level Q·SeqNum T·TimeElapsed
+02:14:40.732298 version@stat F·[] S·0B[] Sc·[]
+02:14:40.732357 db@open opening
+02:14:40.732778 journal@recovery F·1
+02:14:40.733493 journal@recovery recovering @2
+02:14:40.734827 version@stat F·[] S·0B[] Sc·[]
+02:14:40.737399 db@janitor F·2 G·0
+02:14:40.737452 db@open done T·5.0345ms
+03:13:09.790581 db@close closing
+03:13:09.791432 db@close done T·851.166µs
+=============== Jan 21, 2026 (UTC) ===============
+03:21:56.550090 log@legend F·NumFile S·FileSize N·Entry C·BadEntry B·BadBlock Ke·KeyError D·DroppedEntry L·Level Q·SeqNum T·TimeElapsed
+03:21:56.551491 version@stat F·[] S·0B[] Sc·[]
+03:21:56.551612 db@open opening
+03:21:56.551865 journal@recovery F·1
+03:21:56.552008 journal@recovery recovering @4
+03:21:56.552978 version@stat F·[] S·0B[] Sc·[]
+03:21:56.557220 db@janitor F·2 G·0
+03:21:56.557280 db@open done T·5.631458ms
+16:13:41.174829 db@close closing
+16:13:41.175764 db@close done T·933.958µs
